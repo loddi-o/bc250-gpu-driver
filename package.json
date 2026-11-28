@@ -1,6 +1,6 @@
 {
   "name": "bc250-gpu-driver",
-  "version": "0.1.0",
+  "version": "0.1.1",
   "description": "Switch the AMD BC-250 between the stock amdgpu and the PS5 (KytyPS5) amdgpu, per boot, with automatic fallback",
   "type": "module",
   "packageManager": "pnpm@9.15.9",

@@ -103,6 +103,39 @@ class GuardTests(unittest.TestCase):
         self.s.boot()          # power cycle
         self.assertFalse(self.s.runconf.exists())
 
+    def test_guard_runs_once_per_boot_once_mode(self):
+        self.s.ready()
+        self.s.run("set", "ps5-once")
+        self.s.run("guard")
+        self.s.run("guard")   # systemd started the unit again later in the same boot
+        self.s.run("guard")
+        self.assertTrue(self.s.runconf.exists())
+        self.assertEqual(self.s.mode(), "steamos")
+
+    def test_guard_runs_once_per_boot_persistent(self):
+        self._persistent()
+        self.s.run("session-stop")
+        self.s.boot()
+        self.s.run("guard")   # must not mistake its own session flag for an unclean session
+        self.assertTrue(self.s.runconf.exists())
+        self.assertEqual(self.s.mode(), "ps5")
+        self.assertNotEqual(self.s.last("result"), "fallback")
+
+    def test_guard_update_on_running_system_keeps_once_choice(self):
+        self.s.ready()
+        self.s.boot(driver_loads="stock")
+        (self.s.root / "run/bc250-gpu-driver.guard-ran").unlink()  # as left by an older guard
+        self.s.run("set", "ps5-once")
+        self.s.run("install-guard")      # plugin update while running
+        self.s.run("guard")              # systemd starts the unit again in this boot
+        self.assertEqual(self.s.mode(), "ps5-once")
+        self.assertFalse(self.s.runconf.exists())
+
+    def test_guard_unit_remains_active(self):
+        self.s.ready()
+        unit = (self.s.root / "etc/systemd/system/bc250-gpu-driver-guard.service").read_text()
+        self.assertIn("RemainAfterExit=yes", unit)
+
     def test_runconf_line(self):
         self.s.ready()
         self.s.run("set", "ps5-once")

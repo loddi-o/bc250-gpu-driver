@@ -135,6 +135,11 @@ amdgpu_options() {
 
 # ---------------------------------------------------------------- boot path
 cmd_guard() {
+    # once per boot: systemd may start the unit again later in the boot (sysinit.target
+    # pulled in by later transactions); a second pass must never undo the first one
+    local marker=$R/run/bc250-gpu-driver.guard-ran
+    [ -e "$marker" ] && return 0
+    mkdir -p "$R/run"; : > "$marker"
     rm -f "$RUNCONF"
     if grep -qw 'bc250.driver=stock' "$R/proc/cmdline" 2>/dev/null; then
         log "guard: bc250.driver=stock on the kernel command line -- stock driver"; return 0
@@ -205,6 +210,7 @@ ConditionPathExists=$D/mode
 
 [Service]
 Type=oneshot
+RemainAfterExit=yes
 ExecStart=/usr/bin/bash $INSTALLED_SELF guard
 
 [Install]
@@ -254,6 +260,9 @@ cmd_install_guard() {
     [ "$self" = "$(readlink -f "$INSTALLED_SELF" 2>/dev/null)" ] || install -m 0755 "$self" "$INSTALLED_SELF"
     [ -f "$D/mode" ] || set_mode_file steamos
     [ -f "$D/options" ] || write_file "$D/options" "$(recommended_options)"
+    # installed/updated on a running system: this boot is past the guard point, so the
+    # guard must not act if systemd starts it later in this boot (it would consume ps5-once)
+    if amdgpu_running; then mkdir -p "$R/run"; : > "$R/run/bc250-gpu-driver.guard-ran"; fi
     write_units
     if ! testing; then
         systemctl daemon-reload

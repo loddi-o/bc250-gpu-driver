@@ -105,6 +105,63 @@ function Content() {
     );
   }
 
+  const buildSection = (
+    <PanelSection title={s.module.ready ? "PS5 driver build" : "Step 2 · Get the PS5 driver"}>
+      {!s.module.ready && !s.build.running && (
+        <PanelSectionRow>
+          <div style={small}>
+            {s.candidate.path
+              ? "A PS5 driver build for this kernel is already on disk: install it, or build a fresh one."
+              : "Build the PS5 driver for the running kernel."}
+          </div>
+        </PanelSectionRow>
+      )}
+      {s.build.running || s.build.ok !== null ? (
+        <PanelSectionRow>
+          <ProgressBarWithInfo
+            nProgress={s.build.progress}
+            indeterminate={s.build.running && s.build.progress <= 0}
+            sOperationText={s.build.running ? s.build.step || "Starting…" : s.build.message}
+          />
+        </PanelSectionRow>
+      ) : null}
+      {s.build.running && s.build.compiled > 0 && (
+        <PanelSectionRow>
+          <div style={small}>
+            Compiled {s.build.compiled} of ~{s.build.expected} files · {Math.floor(s.build.elapsed / 60)}m{" "}
+            {s.build.elapsed % 60}s
+          </div>
+        </PanelSectionRow>
+      )}
+      {s.candidate.path && !s.build.running && (
+        <PanelSectionRow>
+          <ButtonItem
+            layout="below"
+            disabled={busy}
+            description={`Found a ${s.candidate.source} for ${s.kernel} (${s.candidate.sha256}).`}
+            onClick={() => run(installCandidate, "PS5 driver installed")}
+          >
+            Use this build
+          </ButtonItem>
+        </PanelSectionRow>
+      )}
+      <PanelSectionRow>
+        <ButtonItem
+          layout="below"
+          disabled={busy || s.build.running || !s.toolkitTreeReady}
+          description={
+            s.toolkitTreeReady
+              ? "Builds the PS5 driver for the running kernel (about 4 minutes). Needed after every SteamOS kernel update."
+              : "The toolkit's kernel tree is not prepared for this kernel: rebuild the toolkit driver (bc250-audio-fix/patch-driver.sh) first."
+          }
+          onClick={() => run(startBuild, "Building the PS5 driver")}
+        >
+          {s.module.present ? "Rebuild PS5 driver" : "Build PS5 driver"}
+        </ButtonItem>
+      </PanelSectionRow>
+    </PanelSection>
+  );
+
   const r = s.running;
   const runningLabel =
     r.driver === "ps5" ? "PS5 driver (Kyty)" : r.driver === "stock" ? "SteamOS driver (stock)" : "No GPU driver loaded";
@@ -145,7 +202,7 @@ function Content() {
       </PanelSection>
 
       {!s.installed ? (
-        <PanelSection title="Setup">
+        <PanelSection title="Step 1 · Setup">
           <PanelSectionRow>
             <div style={small}>
               {s.stockDriverInstalled
@@ -161,12 +218,20 @@ function Content() {
         </PanelSection>
       ) : (
         <>
-          <PanelSection title="Switch driver">
+          {!s.module.ready && buildSection}
+
+          <PanelSection title={s.module.ready ? "Switch driver" : "Step 3 · Switch driver"}>
             <PanelSectionRow>
               <ButtonItem
                 layout="below"
                 disabled={switchDisabled || !s.module.ready || s.nextBoot === "ps5-once"}
-                description="Recommended for testing: the boot after it is stock again, whatever happens."
+                description={
+                  s.module.ready
+                    ? s.nextBoot === "ps5-once"
+                      ? "Selected: reboot to try the PS5 driver. The boot after it is stock again."
+                      : "Recommended for testing: the boot after it is stock again, whatever happens."
+                    : "Get the PS5 driver first (Step 2 above)."
+                }
                 onClick={() =>
                   confirm(
                     "PS5 driver for the next boot only",
@@ -224,51 +289,7 @@ function Content() {
             </PanelSectionRow>
           </PanelSection>
 
-          <PanelSection title="PS5 driver build">
-            {s.build.running || s.build.ok !== null ? (
-              <PanelSectionRow>
-                <ProgressBarWithInfo
-                  nProgress={s.build.progress}
-                  indeterminate={s.build.running && s.build.progress <= 0}
-                  sOperationText={s.build.running ? s.build.step || "Starting…" : s.build.message}
-                />
-              </PanelSectionRow>
-            ) : null}
-            {s.build.running && s.build.compiled > 0 && (
-              <PanelSectionRow>
-                <div style={small}>
-                  Compiled {s.build.compiled} of ~{s.build.expected} files · {Math.floor(s.build.elapsed / 60)}m{" "}
-                  {s.build.elapsed % 60}s
-                </div>
-              </PanelSectionRow>
-            )}
-            {s.candidate.path && !s.build.running && (
-              <PanelSectionRow>
-                <ButtonItem
-                  layout="below"
-                  disabled={busy}
-                  description={`Found a ${s.candidate.source} for ${s.kernel} (${s.candidate.sha256}).`}
-                  onClick={() => run(installCandidate, "PS5 driver installed")}
-                >
-                  Use this build
-                </ButtonItem>
-              </PanelSectionRow>
-            )}
-            <PanelSectionRow>
-              <ButtonItem
-                layout="below"
-                disabled={busy || s.build.running || !s.toolkitTreeReady}
-                description={
-                  s.toolkitTreeReady
-                    ? "Builds the PS5 driver for the running kernel (about 4 minutes). Needed after every SteamOS kernel update."
-                    : "The toolkit's kernel tree is not prepared for this kernel: rebuild the toolkit driver (bc250-audio-fix/patch-driver.sh) first."
-                }
-                onClick={() => run(startBuild, "Building the PS5 driver")}
-              >
-                {s.module.present ? "Rebuild PS5 driver" : "Build PS5 driver"}
-              </ButtonItem>
-            </PanelSectionRow>
-          </PanelSection>
+          {s.module.ready && buildSection}
 
           <PanelSection title="PS5 driver options">
             <PanelSectionRow>

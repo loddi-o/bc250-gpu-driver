@@ -81,6 +81,20 @@ class CoreTests(unittest.TestCase):
         opts = {o["key"]: o for o in self.svc.status()["options"]}
         self.assertEqual(opts["bc250_gfx_queues"]["value"], "2")
 
+    def test_outdated_guard_is_refreshed_without_touching_state(self):
+        self.svc.install_guard()
+        self.svc.install_candidate()
+        self.svc.set_mode("ps5-once")
+        etc = self.root / "etc/bc250-gpu-driver"
+        (etc / "bc250-gpu-driver.sh").write_text("#!/bin/bash\n# old version\n")
+        self.assertTrue(self.svc.guard_outdated())
+        self.assertTrue(self.svc.update_guard_if_outdated()["ok"])
+        self.assertFalse(self.svc.guard_outdated())
+        self.assertIsNone(self.svc.update_guard_if_outdated())
+        s = self.svc.status()
+        self.assertEqual(s["nextBoot"], "ps5-once")
+        self.assertTrue(s["module"]["ready"])
+
     def test_escape_hatch_reported(self):
         (self.root / "proc/cmdline").write_text("quiet bc250.driver=stock\n")
         self.assertTrue(self.svc.status()["escapeHatch"])

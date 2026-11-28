@@ -232,10 +232,25 @@ class Service:
                         "choices": [{"value": v, "label": names.get(v, v)} for v in allowed.split(",")]})
         return out
 
+    def guard_installed(self) -> bool:
+        return os.path.isfile(os.path.join(self.p.etc, "bc250-gpu-driver.sh")) and os.path.isfile(
+            self.p.r("/etc/systemd/system/bc250-gpu-driver-guard.service"))
+
+    def guard_outdated(self) -> bool:
+        """The boot guard in /etc is an older copy than the one this plugin ships."""
+        return self.guard_installed() and self._sha(os.path.join(self.p.etc, "bc250-gpu-driver.sh")) != self._sha(
+            self.p.script)
+
+    def update_guard_if_outdated(self) -> Optional[dict[str, Any]]:
+        """Called when the plugin loads: refresh the guard script and units after a plugin update.
+        Mode, options, the staged module and the boot history are left as they are."""
+        if not self.guard_outdated():
+            return None
+        return self.run_script("install-guard")
+
     def status(self) -> dict[str, Any]:
         etc = self.p.etc
-        installed = os.path.isfile(os.path.join(etc, "bc250-gpu-driver.sh")) and os.path.isfile(
-            self.p.r("/etc/systemd/system/bc250-gpu-driver-guard.service"))
+        installed = self.guard_installed()
         mode = _read(os.path.join(etc, "mode"))
         module = self._module()
         tree_ready = self.kernel in _read(os.path.join(self.p.toolkit, "valve-kernel", "include", "generated", "utsrelease.h"))

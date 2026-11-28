@@ -201,7 +201,11 @@ cat /etc/bc250-gpu-driver/log
 ```sh
 source scripts/env.sh && gd_toolchain   # private pnpm 9 + Node 24, nothing system-wide
 bash scripts/build-zip.sh               # tests + typecheck + build + out/bc250-gpu-driver-v<version>.zip
+sudo bash scripts/install-local.sh      # install the newest zip into Decky and restart Decky
 ```
+
+After a plugin update the backend refreshes the boot guard in `/etc` by itself (mode, options,
+the staged module and the boot history are kept).
 
 The boot state machine is tested against a fake root (`BC250_GD_ROOT`): `tests/test_guard.py`
 covers every row of the safety table; `tests/test_core.py` covers the backend.

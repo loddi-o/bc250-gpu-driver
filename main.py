@@ -16,6 +16,9 @@ class Plugin:
         self.service = Service(Paths(plugin_dir=decky.DECKY_PLUGIN_DIR, home=decky.DECKY_USER_HOME,
                                      user=decky.DECKY_USER), log=decky.logger)
         decky.logger.info("BC-250 GPU Driver loaded (kernel %s)", self.service.kernel)
+        updated = self.service.update_guard_if_outdated()
+        if updated is not None:
+            self._logged("boot guard updated to this plugin version", updated)
 
     async def _unload(self):
         decky.logger.info("BC-250 GPU Driver unloaded")
