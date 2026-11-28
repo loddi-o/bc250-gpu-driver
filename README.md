@@ -10,6 +10,13 @@
 
 </div>
 
+> **Part of the KytyPS5-Native project:** proposed upstream as
+> [`tools/bc250-gpu-driver`](https://github.com/loddi-o/KytyPS5-Native/tree/tools/bc250-gpu-driver/tools/bc250-gpu-driver)
+> in [superkeka/KytyPS5-Native#44](https://github.com/superkeka/KytyPS5-Native/pull/44)
+> (fork: [loddi-o/KytyPS5-Native](https://github.com/loddi-o/KytyPS5-Native)). This repository is
+> the release channel: the ready-to-install zips are under
+> [Releases](https://github.com/loddi-o/bc250-gpu-driver/releases).
+
 ---
 
 ## Contents

@@ -24,6 +24,9 @@ def collect() -> list[tuple[Path, str]]:
     out: list[tuple[Path, str]] = []
     for name in FILES:
         p = ROOT / name
+        if name == "LICENSE" and not p.is_file():
+            # inside KytyPS5-Native (tools/bc250-gpu-driver) the repository's LICENSE applies
+            p = ROOT.parent.parent / "LICENSE"
         if not p.is_file():
             if name == "README.md":
                 continue  # optional until the docs step
