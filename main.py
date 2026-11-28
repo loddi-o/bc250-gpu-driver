@@ -32,6 +32,9 @@ class Plugin:
     async def set_mode(self, mode: str):
         return self._logged(f"set {mode}", self.service.set_mode(mode))
 
+    async def switch_off(self):
+        return self._logged("off", self.service.switch_off())
+
     async def set_option(self, key: str, value: str):
         return self._logged(f"option {key}={value}", self.service.set_option(key, value))
 
@@ -41,10 +44,17 @@ class Plugin:
     async def install_candidate(self):
         return self._logged("install-module", self.service.install_candidate())
 
+    async def _build_done(self):
+        await decky.emit("bc250_gpu_driver_build_done", self.service.build_status())
+
     async def start_build(self):
-        async def done():
-            await decky.emit("bc250_gpu_driver_build_done", self.service.build_status())
-        return self._logged("build", self.service.start_build(on_done=done))
+        err = self.service.ensure_guard()
+        if err:
+            return self._logged("build", err)
+        return self._logged("build", self.service.start_build(on_done=self._build_done))
+
+    async def fix(self):
+        return self._logged("fix", self.service.fix(on_done=self._build_done))
 
     async def get_build(self):
         return self.service.build_status()

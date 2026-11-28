@@ -131,6 +131,26 @@ class GuardTests(unittest.TestCase):
         self.assertEqual(self.s.mode(), "ps5-once")
         self.assertFalse(self.s.runconf.exists())
 
+    def test_switch_off_during_ps5_session(self):
+        self._persistent()
+        self.s.run("session-stop")
+        self.s.boot()
+        self.s.run("off")
+        self.assertEqual(self.s.mode(), "steamos")
+        self.assertTrue((self.s.root / "run/bc250-gpu-driver.off").exists())
+        self.s.run("set", "steamos")      # "until reboot" from the menu: switch shows on again
+        self.assertFalse((self.s.root / "run/bc250-gpu-driver.off").exists())
+        self.s.run("session-stop")
+        self.s.boot()
+        self.assertFalse(self.s.runconf.exists())
+        self.assertFalse((self.s.root / "run/bc250-gpu-driver.off").exists())
+
+    def test_switch_off_on_stock_has_no_marker(self):
+        self.s.ready()
+        self.s.boot(driver_loads="stock")
+        self.s.run("off")
+        self.assertFalse((self.s.root / "run/bc250-gpu-driver.off").exists())
+
     def test_guard_unit_remains_active(self):
         self.s.ready()
         unit = (self.s.root / "etc/systemd/system/bc250-gpu-driver-guard.service").read_text()
@@ -147,15 +167,56 @@ class GuardTests(unittest.TestCase):
                     "bc250_cc_write_mode=3", "bc250_gfx_queues=2", "bc250_gfx_eop_events=2", "bc250_tlb_flush_type=0"):
             self.assertIn(opt, line)
 
-    def test_persistent_requires_confirmed_boot(self):
+    def test_every_boot_on_untested_driver_starts_as_once(self):
         self.s.ready()
-        self.s.run("set", "ps5", ok=False)
-        self.s.run("set", "ps5-once")
-        self.s.boot()
-        self.s.run("confirm")
-        self.assertEqual(self.s.last("result"), "confirmed")
         self.s.run("set", "ps5")
+        self.assertEqual(self.s.mode(), "ps5-once")
+        self.assertTrue((self.s.d / "promote").exists())
+
+    def test_every_boot_promoted_after_successful_boot(self):
+        self.s.ready()
+        self.s.run("set", "ps5")
+        self.s.boot()
+        self.assertEqual(self.s.mode(), "steamos")      # consumed like any once-boot
+        self.s.run("confirm")
         self.assertEqual(self.s.mode(), "ps5")
+        self.assertFalse((self.s.d / "promote").exists())
+        self.s.run("session-stop")
+        self.s.boot()
+        self.assertTrue(self.s.runconf.exists())
+
+    def test_every_boot_not_promoted_when_first_boot_hangs(self):
+        self.s.ready()
+        self.s.run("set", "ps5")
+        self.s.boot()           # hangs before the confirm timer
+        self.s.boot()           # power cycle
+        self.assertFalse(self.s.runconf.exists())
+        self.assertEqual(self.s.mode(), "steamos")
+        self.assertFalse((self.s.d / "promote").exists())
+
+    def test_hang_right_after_promotion_falls_back(self):
+        self.s.ready()
+        self.s.run("set", "ps5")
+        self.s.boot()
+        self.s.run("confirm")   # promoted ... then this same session hangs
+        self.s.boot()
+        self.assertFalse(self.s.runconf.exists())
+        self.assertEqual(self.s.mode(), "steamos")
+        self.assertEqual(self.s.last("result"), "fallback")
+
+    def test_every_boot_not_promoted_when_driver_fails(self):
+        self.s.ready()
+        self.s.run("set", "ps5")
+        self.s.boot(driver_loads="none")
+        self.s.run("confirm")
+        self.assertEqual(self.s.mode(), "steamos")
+        self.assertFalse((self.s.d / "promote").exists())
+
+    def test_stock_clears_pending_promotion(self):
+        self.s.ready()
+        self.s.run("set", "ps5")
+        self.s.run("set", "steamos")
+        self.assertFalse((self.s.d / "promote").exists())
 
     def _persistent(self):
         self.s.ready()
@@ -228,12 +289,12 @@ class GuardTests(unittest.TestCase):
         self.s.run("install-module", str(self.s.module_src), ok=False, BC250_GD_VERMAGIC="other")
         self.assertFalse((self.s.d / "amdgpu-ps5.ko.zst").exists())
 
-    def test_new_module_revokes_persistent(self):
+    def test_new_module_retests_before_every_boot(self):
         self._persistent()
         self.s.module_src.write_bytes(b"fake module v2")
         self.s.run("install-module", str(self.s.module_src))
-        self.assertEqual(self.s.mode(), "steamos")
-        self.s.run("set", "ps5", ok=False)
+        self.assertEqual(self.s.mode(), "ps5-once")
+        self.assertTrue((self.s.d / "promote").exists())
 
     def test_option_whitelist(self):
         self.s.ready()
@@ -253,11 +314,13 @@ class GuardTests(unittest.TestCase):
         self.assertNotIn("fw_load_type", line)
         self.assertNotIn("rm -rf", line)
 
-    def test_option_change_revokes_persistent(self):
+    def test_option_change_retests_before_every_boot(self):
         self._persistent()
         self.s.run("set-option", "bc250_gfx_eop_events", "1")
         self.assertEqual(self.s.mode(), "ps5-once")
-        self.s.run("set", "ps5", ok=False)
+        self.assertTrue((self.s.d / "promote").exists())
+        self.s.run("set", "ps5")
+        self.assertEqual(self.s.mode(), "ps5-once")     # still untested
 
     def test_garbage_mode_is_stock(self):
         self.s.ready()

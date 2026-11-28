@@ -36,6 +36,8 @@ export interface Status {
   kernel: string;
   installed: boolean;
   nextBoot: Mode;
+  promote: boolean;
+  offRequested: boolean;
   running: {
     driver: "ps5" | "stock" | "none";
     computeUnits: number;
@@ -52,6 +54,8 @@ export interface Status {
     lastOk: Record<string, string>;
   };
   candidate: { path?: string; source?: string; sha256?: string };
+  attention: { kind?: "toolkit" | "install" | "tree" | "build"; action?: "fix" | ""; title?: string; detail?: string };
+  requirements: { label: string; ok: boolean; detail: string }[];
   options: DriverOption[];
   lastBoot: Record<string, string>;
   escapeHatch: boolean;
@@ -68,6 +72,8 @@ export const setOption = callable<[string, string], Result>("set_option");
 export const resetOptions = callable<[], Result>("reset_options");
 export const installCandidate = callable<[], Result>("install_candidate");
 export const startBuild = callable<[], Result>("start_build");
+export const fix = callable<[], Result>("fix");
+export const switchOff = callable<[], Result>("switch_off");
 export const getBuild = callable<[], BuildStatus>("get_build");
 export const uninstall = callable<[], Result>("uninstall");
 export const reboot = callable<[], Result>("reboot");

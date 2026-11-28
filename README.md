@@ -75,6 +75,7 @@ Every failure path ends on the stock driver:
 |---|---|
 | Nothing selected | stock driver, guard does nothing |
 | "Next boot only" selected | the guard writes "stock" back to disk **before** anything is loaded: the boot after it is stock whatever happens on this one |
+| "Every boot" selected for a driver/options not yet tested | the first boot is a "next boot only" test; it becomes permanent only after that boot is confirmed |
 | "Every boot" and a session ends without a clean shutdown (hang, crash, power cut, forced power-off) | next boot: stock driver, "every boot" switched off |
 | The PS5 driver did not come up (no amdgpu two minutes after boot) | automatic reboot into the stock driver |
 | The stock driver loaded instead of the PS5 one | mode reset to stock |
@@ -106,26 +107,38 @@ upstream notes (`fw_load_type=0`, `bc250_vcn=1`, `gpu_recovery=0`) cannot be set
    [latest release](https://github.com/loddi-o/bc250-gpu-driver/releases/latest).
 2. In Game Mode open the Quick Access Menu → Decky → ⚙ Settings → **Developer**, enable
    *Developer mode* if needed, then **Install Plugin from ZIP File** and pick the zip.
-3. Open **BC-250 GPU Driver** in the Decky menu and tap **Install boot guard**.
+3. Open **BC-250 GPU Driver** in the Decky menu.
 
 The plugin runs its backend as root (Decky's `root` flag) because it manages systemd units and
 `/etc`; the build itself runs as your normal user.
 
 ## Using it
 
-1. **Build PS5 driver** (about 4 minutes, progress bar in the panel). The module is built for the
-   running kernel and staged in `/etc/bc250-gpu-driver/`. If you already built one by hand, the
-   panel offers **Use this build**.
-2. **PS5 driver: next boot only**, then **Reboot now**.
-3. After the reboot the panel should show *Running now: PS5 driver (Kyty) — 40 compute units* and
-   *Next boot: SteamOS driver*. About two minutes after boot the result is confirmed
-   (*Last PS5 boot: Worked*).
-4. Optional: **PS5 driver: every boot** (now unlocked).
+The panel is one switch:
 
-To go back at any time: **SteamOS driver (stock)** and reboot.
+- **GPU driver in use** shows what runs right now (SteamOS or PS5) and how many compute units
+  are active.
+- **PS5 driver** switch: turn it on and the plugin asks to reboot. By default the PS5 driver is
+  used **for the next boot only**; the boot after it is back on the SteamOS driver.
+- **Keep it** (below the switch): *Next boot only* or *Every boot*. *Every boot* never starts with
+  an untested driver: the first boot is still a one-time test, and it becomes permanent only
+  after that boot has worked (confirmed ~2 minutes after boot).
+- Turn the switch off to go back to the SteamOS driver (the plugin asks to reboot).
 
-**PS5 driver options** change what the next PS5 boot loads (recommended values are marked ★).
-After any change, test again with *next boot only*.
+**Red banner.** When the PS5 driver has to be built (first install, or after a SteamOS update
+replaced the kernel) a red banner says so; tap it and a progress bar shows the build (about 4
+minutes). When it finishes the banner disappears and the switch is available. Errors are shown
+in red in the panel. If the bc250-steamos toolkit driver itself is missing (a SteamOS update
+removes it too), the banner tells you to reinstall it with the toolkit first.
+
+**Advanced** (button at the bottom): driver status and last PS5 boot, *Rebuild PS5 driver*, the
+PS5 driver options (recommended values marked ★; a change is tested once before *Every boot*),
+a KytyPS5 requirements checklist (GTT 14 GiB, 512 MiB VRAM, kyty-lodhw helper, GPU governor;
+read-only), the log, and *Uninstall*.
+
+On every PS5-driver boot the driver gets everything KytyPS5 needs from it:
+`sched_policy=2 vm_update_mode=0 cwsr_enable=0` plus `bc250_cc_write_mode=3`
+`bc250_gfx_queues=2` `bc250_gfx_eop_events=2` `bc250_tlb_flush_type=0` (unless you change them).
 
 ## After a SteamOS update
 
@@ -190,9 +203,9 @@ cat /etc/bc250-gpu-driver/log
 | Symptom | What to do |
 |---|---|
 | Black screen or freeze after choosing the PS5 driver | Hold the power button, turn on again: it starts with the stock driver. Check *Last PS5 boot* and the log. |
-| *Build PS5 driver* is disabled: "toolkit tree not prepared" | Run the toolkit's `bc250-audio-fix/patch-driver.sh` for the running kernel. |
+| Red banner "cannot be built yet" / "toolkit driver is missing" | Run the toolkit's `bc250-audio-fix/patch-driver.sh` for the running kernel, then open the panel again. |
 | Build fails at "apply Kyty patches" | The toolkit tree changed upstream; open an issue with `~/.local/share/bc250-gpu-driver/build.log`. |
-| *Every boot* stays locked | Do one *next boot only* boot and wait ~2 minutes after it for the confirmation. |
+| *Every boot* did not become permanent | The first boot is a test; it is promoted ~2 minutes after a successful boot. Check *Advanced → Last PS5 boot*. |
 | KytyPS5 `--doctor` still says 24 compute units | You are on the stock driver: check *Running now*. |
 | You want the stock driver no matter what | Add `bc250.driver=stock` to the kernel command line, or tap *Uninstall*. |
 

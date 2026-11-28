@@ -55,8 +55,11 @@ class CoreTests(unittest.TestCase):
         self.assertTrue(s["module"]["ready"])
         self.assertFalse(s["module"]["persistentAllowed"])
         self.assertEqual(s["candidate"], {})
-        self.assertFalse(self.svc.set_mode("ps5")["ok"])
+        self.assertTrue(self.svc.set_mode("ps5")["ok"])
+        self.assertEqual(self.svc.status()["nextBoot"], "ps5-once")   # tested once first
+        self.assertTrue(self.svc.status()["promote"])
         self.assertTrue(self.svc.set_mode("ps5-once")["ok"])
+        self.assertFalse(self.svc.status()["promote"])
         self.assertEqual(self.svc.status()["nextBoot"], "ps5-once")
         self.assertFalse(self.svc.set_mode("rm -rf /")["ok"])
 
@@ -94,6 +97,31 @@ class CoreTests(unittest.TestCase):
         s = self.svc.status()
         self.assertEqual(s["nextBoot"], "ps5-once")
         self.assertTrue(s["module"]["ready"])
+
+    def test_attention_banner_and_fix(self):
+        a = self.svc.status()["attention"]
+        self.assertEqual((a["kind"], a["action"]), ("install", "fix"))   # a ready build exists
+        res = self.svc.fix()
+        self.assertTrue(res["ok"], res)
+        s = self.svc.status()
+        self.assertTrue(s["installed"])          # guard installed on first use
+        self.assertTrue(s["module"]["ready"])
+        self.assertEqual(s["attention"], {})
+
+    def test_attention_build_needed_without_tree(self):
+        self.module.unlink()
+        a = self.svc.status()["attention"]
+        self.assertEqual((a["kind"], a["action"]), ("tree", ""))
+
+    def test_set_mode_installs_guard(self):
+        self.svc.install_candidate()   # guard missing: install-module works in test mode
+        self.assertTrue(self.svc.set_mode("steamos")["ok"])
+        self.assertTrue(self.svc.status()["installed"])
+
+    def test_requirements_listed(self):
+        reqs = self.svc.status()["requirements"]
+        self.assertEqual(len(reqs), 4)
+        self.assertFalse(reqs[0]["ok"])   # no ttm.pages_limit in the fake cmdline
 
     def test_escape_hatch_reported(self):
         (self.root / "proc/cmdline").write_text("quiet bc250.driver=stock\n")

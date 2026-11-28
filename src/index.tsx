@@ -3,19 +3,21 @@ import {
   ConfirmModal,
   DropdownItem,
   Field,
+  Focusable,
   PanelSection,
   PanelSectionRow,
   ProgressBarWithInfo,
   showModal,
   staticClasses,
+  ToggleField,
 } from "@decky/ui";
 import { definePlugin, toaster } from "@decky/api";
-import { useCallback, useEffect, useRef, useState } from "react";
+import { CSSProperties, useCallback, useEffect, useRef, useState } from "react";
 import { BsGpuCard } from "react-icons/bs";
 import {
+  fix,
   getStatus,
-  installCandidate,
-  installGuard,
+  Mode,
   onBuildDone,
   reboot,
   resetOptions,
@@ -24,48 +26,77 @@ import {
   setOption,
   startBuild,
   Status,
+  switchOff,
   uninstall,
 } from "./api";
 
-const NEXT_BOOT: Record<string, string> = {
-  steamos: "SteamOS driver (stock)",
-  "ps5-once": "PS5 driver, next boot only",
-  ps5: "PS5 driver, every boot",
-};
+const RED = "#e5484d";
+const GREEN = "#4cc38a";
+const AMBER = "#f5a524";
 
-const small = { fontSize: "12px", lineHeight: "16px", opacity: 0.8, whiteSpace: "pre-wrap" as const };
+const small: CSSProperties = { fontSize: "12px", lineHeight: "16px", opacity: 0.85, whiteSpace: "pre-wrap" };
+const banner = (color: string): CSSProperties => ({
+  background: `${color}26`,
+  borderLeft: `3px solid ${color}`,
+  borderRadius: "4px",
+  padding: "8px 10px",
+  margin: "4px 0",
+});
+const dot = (color: string): CSSProperties => ({
+  display: "inline-block",
+  width: "9px",
+  height: "9px",
+  borderRadius: "50%",
+  background: color,
+  marginRight: "7px",
+});
 
-function confirm(title: string, description: string, ok: string, action: () => void, danger = false) {
+function askReboot(title: string, description: string) {
   showModal(
     <ConfirmModal
       strTitle={title}
       strDescription={description}
-      strOKButtonText={ok}
-      bDestructiveWarning={danger}
-      onOK={action}
+      strOKButtonText="Reboot now"
+      strCancelButtonText="Later"
+      onOK={() => reboot()}
     />,
   );
 }
 
-function note(res: Result, okTitle: string) {
-  toaster.toast({ title: res.ok ? okTitle : "BC-250 GPU Driver", body: res.message || (res.ok ? "Done" : "Failed") });
+function ErrorText({ text }: { text: string }) {
+  return <div style={{ ...small, color: RED, opacity: 1 }}>{text}</div>;
+}
+
+function BuildProgress({ s }: { s: Status }) {
+  const b = s.build;
+  return (
+    <>
+      <ProgressBarWithInfo
+        nProgress={b.progress}
+        indeterminate={b.progress <= 0}
+        sOperationText={b.step ? b.step.charAt(0).toUpperCase() + b.step.slice(1) : "Starting…"}
+      />
+      <div style={small}>
+        {b.compiled > 0 ? `Compiled ${b.compiled} of ~${b.expected} files · ` : ""}
+        {Math.floor(b.elapsed / 60)}m {b.elapsed % 60}s
+      </div>
+    </>
+  );
 }
 
 function Content() {
   const [s, setS] = useState<Status | null>(null);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
+  const [advanced, setAdvanced] = useState(false);
   const alive = useRef(true);
 
   const refresh = useCallback(async () => {
     try {
       const st = await getStatus();
-      if (alive.current) {
-        setS(st);
-        setError("");
-      }
+      if (alive.current) setS(st);
     } catch (e) {
-      if (alive.current) setError(String(e));
+      if (alive.current) setError(`The plugin backend did not answer: ${e}`);
     }
   }, []);
 
@@ -74,7 +105,12 @@ function Content() {
     refresh();
     const timer = setInterval(refresh, s?.build.running ? 1000 : 3000);
     const off = onBuildDone((b) => {
-      toaster.toast({ title: b.ok ? "PS5 driver ready" : "PS5 driver build failed", body: b.message });
+      if (b.ok) {
+        setError("");
+        toaster.toast({ title: "BC-250 GPU Driver", body: "PS5 driver ready" });
+      } else {
+        setError(b.message || "The build failed.");
+      }
       refresh();
     });
     return () => {
@@ -84,238 +120,278 @@ function Content() {
     };
   }, [refresh, s?.build.running]);
 
-  const run = async (fn: () => Promise<Result>, okTitle: string) => {
+  /** Run a backend action; errors stay on screen in red, successes are quiet (or a toast). */
+  const run = async (fn: () => Promise<Result>, okToast?: string): Promise<boolean> => {
     setBusy(true);
+    let ok = false;
     try {
-      note(await fn(), okTitle);
+      const res = await fn();
+      ok = res.ok;
+      if (res.ok) {
+        setError("");
+        if (okToast) toaster.toast({ title: "BC-250 GPU Driver", body: okToast });
+      } else {
+        setError(res.message || "The action failed.");
+      }
     } catch (e) {
-      toaster.toast({ title: "BC-250 GPU Driver", body: String(e) });
+      setError(String(e));
     }
     setBusy(false);
-    refresh();
+    await refresh();
+    return ok;
   };
 
   if (!s) {
     return (
       <PanelSection>
-        <PanelSectionRow>
-          <Field label={error ? "Backend error" : "Loading…"} description={error} />
-        </PanelSectionRow>
+        <PanelSectionRow>{error ? <ErrorText text={error} /> : <Field label="Loading…" />}</PanelSectionRow>
       </PanelSection>
     );
   }
 
-  const buildSection = (
-    <PanelSection title={s.module.ready ? "PS5 driver build" : "Step 2 · Get the PS5 driver"}>
-      {!s.module.ready && !s.build.running && (
-        <PanelSectionRow>
-          <div style={small}>
-            {s.candidate.path
-              ? "A PS5 driver build for this kernel is already on disk: install it, or build a fresh one."
-              : "Build the PS5 driver for the running kernel."}
-          </div>
-        </PanelSectionRow>
-      )}
-      {s.build.running || s.build.ok !== null ? (
-        <PanelSectionRow>
-          <ProgressBarWithInfo
-            nProgress={s.build.progress}
-            indeterminate={s.build.running && s.build.progress <= 0}
-            sOperationText={s.build.running ? s.build.step || "Starting…" : s.build.message}
-          />
-        </PanelSectionRow>
-      ) : null}
-      {s.build.running && s.build.compiled > 0 && (
-        <PanelSectionRow>
-          <div style={small}>
-            Compiled {s.build.compiled} of ~{s.build.expected} files · {Math.floor(s.build.elapsed / 60)}m{" "}
-            {s.build.elapsed % 60}s
-          </div>
-        </PanelSectionRow>
-      )}
-      {s.candidate.path && !s.build.running && (
-        <PanelSectionRow>
-          <ButtonItem
-            layout="below"
-            disabled={busy}
-            description={`Found a ${s.candidate.source} for ${s.kernel} (${s.candidate.sha256}).`}
-            onClick={() => run(installCandidate, "PS5 driver installed")}
-          >
-            Use this build
-          </ButtonItem>
-        </PanelSectionRow>
-      )}
-      <PanelSectionRow>
-        <ButtonItem
-          layout="below"
-          disabled={busy || s.build.running || !s.toolkitTreeReady}
-          description={
-            s.toolkitTreeReady
-              ? "Builds the PS5 driver for the running kernel (about 4 minutes). Needed after every SteamOS kernel update."
-              : "The toolkit's kernel tree is not prepared for this kernel: rebuild the toolkit driver (bc250-audio-fix/patch-driver.sh) first."
-          }
-          onClick={() => run(startBuild, "Building the PS5 driver")}
-        >
-          {s.module.present ? "Rebuild PS5 driver" : "Build PS5 driver"}
-        </ButtonItem>
-      </PanelSectionRow>
-    </PanelSection>
-  );
+  const running = s.running.driver;
+  const nextPs5 = s.nextBoot !== "steamos";
+  const ps5Session = running === "ps5";
+  const switchOn = nextPs5 || (ps5Session && !s.offRequested);
+  const keepAlways = s.nextBoot === "ps5" || s.promote;
+  const a = s.attention;
+  const building = s.build.running;
+  const lastFailed =
+    running !== "ps5" && !nextPs5 && (s.lastBoot.result === "fallback" || s.lastBoot.result === "failed");
 
-  const r = s.running;
-  const runningLabel =
-    r.driver === "ps5" ? "PS5 driver (Kyty)" : r.driver === "stock" ? "SteamOS driver (stock)" : "No GPU driver loaded";
-  const last = s.lastBoot;
-  const switchDisabled = busy || !s.installed;
+  const toggle = async (on: boolean) => {
+    if (on && ps5Session) {
+      // switched back on while the PS5 driver still runs: nothing to reboot for
+      await run(() => setMode(keepAlways ? "ps5" : "steamos"));
+    } else if (on) {
+      const mode: Mode = keepAlways ? "ps5" : "ps5-once";
+      if (await run(() => setMode(mode))) {
+        askReboot(
+          "Reboot to use the PS5 driver?",
+          mode === "ps5"
+            ? "The next boot starts the PS5 driver. Once it has started successfully it is kept on every boot. If the screen stays black or the system freezes, hold the power button and turn it on again: it starts with the SteamOS driver."
+            : "Only the next boot uses the PS5 driver; the one after it is back on the SteamOS driver. If the screen stays black or the system freezes, hold the power button and turn it on again: it starts with the SteamOS driver.",
+        );
+      }
+    } else {
+      if (await run(() => switchOff())) {
+        if (ps5Session) askReboot("Back to the SteamOS driver?", "The next boot uses the SteamOS driver.");
+      }
+    }
+  };
+
+  const setKeep = async (always: boolean) => {
+    if (always === keepAlways) return;
+    if (always) await run(() => setMode("ps5"));
+    else await run(() => setMode(ps5Session ? "steamos" : "ps5-once"));
+  };
+
+  let switchDescription: string;
+  if (!s.module.ready) switchDescription = "Not available until the PS5 driver is built.";
+  else if (ps5Session && s.nextBoot === "ps5") switchDescription = "On, every boot.";
+  else if (ps5Session) switchDescription = "On for this boot only. The next boot uses the SteamOS driver.";
+  else if (s.nextBoot === "ps5-once" && s.promote)
+    switchDescription = "Starts on the next boot, then stays on every boot once it has worked.";
+  else if (s.nextBoot === "ps5-once") switchDescription = "Starts on the next boot, for that boot only.";
+  else switchDescription = "Off: the SteamOS driver is used.";
+
+  const rebootNeeded = (!ps5Session && nextPs5) || (ps5Session && s.offRequested);
 
   return (
     <>
-      <PanelSection title="Status">
-        <PanelSectionRow>
-          <Field label="Running now" description={r.computeUnits ? `${r.computeUnits} compute units` : undefined}>
-            {runningLabel}
-          </Field>
-        </PanelSectionRow>
-        <PanelSectionRow>
-          <Field label="Next boot">{NEXT_BOOT[s.nextBoot]}</Field>
-        </PanelSectionRow>
-        <PanelSectionRow>
-          <Field
-            label="PS5 driver"
-            description={s.module.ready ? `Built for ${s.module.kernel}` : s.module.problem}
-          >
-            {s.module.ready ? "Ready" : s.module.present ? "Needs rebuild" : "Not installed"}
-          </Field>
-        </PanelSectionRow>
-        {last.result && (
+      <PanelSection>
+        {a.title && (
           <PanelSectionRow>
-            <Field label="Last PS5 boot" description={`${last.reason} (${last.time})`}>
-              {last.result === "confirmed" ? "Worked" : last.result === "pending" ? "In progress" : "Fell back to stock"}
-            </Field>
+            {building ? (
+              <div style={banner(AMBER)}>
+                <div style={{ fontWeight: "bold", marginBottom: "4px" }}>Building the PS5 driver…</div>
+                <BuildProgress s={s} />
+              </div>
+            ) : (
+              <Focusable
+                style={banner(RED)}
+                onActivate={() => a.action === "fix" && !busy && run(fix)}
+                onClick={() => a.action === "fix" && !busy && run(fix)}
+              >
+                <div style={{ fontWeight: "bold", color: RED }}>⚠ {a.title}</div>
+                <div style={small}>{a.detail}</div>
+                {a.action === "fix" && (
+                  <div style={{ ...small, marginTop: "4px", fontWeight: "bold", opacity: 1 }}>
+                    {busy ? "Working…" : "Tap to fix"}
+                  </div>
+                )}
+              </Focusable>
+            )}
           </PanelSectionRow>
         )}
-        {s.escapeHatch && (
-          <PanelSectionRow>
-            <div style={small}>bc250.driver=stock is on the kernel command line: the PS5 driver is never loaded.</div>
-          </PanelSectionRow>
-        )}
-      </PanelSection>
 
-      {!s.installed ? (
-        <PanelSection title="Step 1 · Setup">
+        {error && (
           <PanelSectionRow>
-            <div style={small}>
-              {s.stockDriverInstalled
-                ? "Installs a small boot guard in /etc. It never changes /usr, the initramfs, GRUB or the installed driver: until you pick the PS5 driver, every boot stays exactly as it is now."
-                : "The bc250 toolkit's patched amdgpu is not installed for this kernel. Install it with the toolkit first."}
+            <div style={banner(RED)}>
+              <ErrorText text={error} />
             </div>
           </PanelSectionRow>
+        )}
+
+        {lastFailed && (
           <PanelSectionRow>
-            <ButtonItem layout="below" disabled={busy || !s.stockDriverInstalled} onClick={() => run(installGuard, "Boot guard installed")}>
-              Install boot guard
+            <div style={banner(AMBER)}>
+              <div style={small}>
+                The last PS5-driver boot did not complete ({s.lastBoot.reason}). You are safely back on the SteamOS
+                driver.
+              </div>
+            </div>
+          </PanelSectionRow>
+        )}
+
+        <PanelSectionRow>
+          <Field
+            label="GPU driver in use"
+            description={s.running.computeUnits ? `${s.running.computeUnits} compute units active` : undefined}
+          >
+            <span>
+              <span style={dot(running === "ps5" ? GREEN : running === "stock" ? "#8b8d98" : RED)} />
+              {running === "ps5" ? "PS5" : running === "stock" ? "SteamOS" : "None"}
+            </span>
+          </Field>
+        </PanelSectionRow>
+
+        <PanelSectionRow>
+          <ToggleField
+            label="PS5 driver"
+            description={switchDescription}
+            checked={switchOn}
+            disabled={busy || building || !s.module.ready}
+            onChange={toggle}
+          />
+        </PanelSectionRow>
+
+        {switchOn && s.module.ready && (
+          <PanelSectionRow>
+            <DropdownItem
+              label="Keep it"
+              disabled={busy || building}
+              rgOptions={[
+                { data: false, label: ps5Session ? "Until reboot" : "Next boot only" },
+                { data: true, label: "Every boot" },
+              ]}
+              selectedOption={keepAlways}
+              onChange={(o) => setKeep(Boolean(o.data))}
+            />
+          </PanelSectionRow>
+        )}
+
+        {rebootNeeded && (
+          <PanelSectionRow>
+            <ButtonItem
+              layout="below"
+              disabled={busy || building}
+              onClick={() =>
+                askReboot(
+                  "Reboot now?",
+                  nextPs5 ? "The PS5 driver starts on the next boot." : "The next boot uses the SteamOS driver.",
+                )
+              }
+            >
+              {nextPs5 ? "Reboot to start the PS5 driver" : "Reboot to the SteamOS driver"}
             </ButtonItem>
           </PanelSectionRow>
-        </PanelSection>
-      ) : (
+        )}
+
+        <PanelSectionRow>
+          <div style={small}>
+            Safe by design: if a boot with the PS5 driver freezes or the screen stays black, hold the power button and
+            turn it on again. It starts with the SteamOS driver.
+          </div>
+        </PanelSectionRow>
+      </PanelSection>
+
+      <PanelSection>
+        <PanelSectionRow>
+          <ButtonItem layout="below" onClick={() => setAdvanced(!advanced)}>
+            {advanced ? "Hide advanced" : "Advanced"}
+          </ButtonItem>
+        </PanelSectionRow>
+      </PanelSection>
+
+      {advanced && (
         <>
-          {!s.module.ready && buildSection}
-
-          <PanelSection title={s.module.ready ? "Switch driver" : "Step 3 · Switch driver"}>
+          <PanelSection title="PS5 driver">
             <PanelSectionRow>
-              <ButtonItem
-                layout="below"
-                disabled={switchDisabled || !s.module.ready || s.nextBoot === "ps5-once"}
-                description={
-                  s.module.ready
-                    ? s.nextBoot === "ps5-once"
-                      ? "Selected: reboot to try the PS5 driver. The boot after it is stock again."
-                      : "Recommended for testing: the boot after it is stock again, whatever happens."
-                    : "Get the PS5 driver first (Step 2 above)."
-                }
-                onClick={() =>
-                  confirm(
-                    "PS5 driver for the next boot only",
-                    "The next boot loads the PS5 driver. The one after it uses the stock driver again automatically. If the screen stays black or the system hangs, hold the power button to turn it off and on: it starts with the stock driver.",
-                    "Use for next boot",
-                    () => run(() => setMode("ps5-once"), "Next boot: PS5 driver (once)"),
-                  )
-                }
-              >
-                PS5 driver: next boot only
-              </ButtonItem>
+              <Field label="Status" description={s.module.ready ? `Built for ${s.module.kernel}` : s.module.problem}>
+                {s.module.ready ? "Ready" : s.module.present ? "Needs rebuild" : "Not built"}
+              </Field>
             </PanelSectionRow>
-            <PanelSectionRow>
-              <ButtonItem
-                layout="below"
-                disabled={switchDisabled || !s.module.persistentAllowed || s.nextBoot === "ps5"}
-                description={
-                  s.module.persistentAllowed
-                    ? "Every boot uses the PS5 driver. A session that does not end with a clean shutdown falls back to stock."
-                    : "Unlocked after one successful 'next boot only' test of this driver and options."
-                }
-                onClick={() =>
-                  confirm(
-                    "PS5 driver on every boot",
-                    "Every boot will use the PS5 driver. If a session ever ends without a clean shutdown (hang, power cut), the next boot uses the stock driver and this mode is switched off.",
-                    "Use on every boot",
-                    () => run(() => setMode("ps5"), "PS5 driver on every boot"),
-                  )
-                }
-              >
-                PS5 driver: every boot
-              </ButtonItem>
-            </PanelSectionRow>
-            <PanelSectionRow>
-              <ButtonItem
-                layout="below"
-                disabled={switchDisabled || s.nextBoot === "steamos"}
-                onClick={() => run(() => setMode("steamos"), "Next boot: SteamOS driver")}
-              >
-                SteamOS driver (stock)
-              </ButtonItem>
-            </PanelSectionRow>
-            <PanelSectionRow>
-              <ButtonItem
-                layout="below"
-                disabled={busy || s.build.running}
-                onClick={() =>
-                  confirm("Reboot now?", `Next boot: ${NEXT_BOOT[s.nextBoot]}. Save your work first.`, "Reboot", () =>
-                    run(reboot, "Rebooting"),
-                  )
-                }
-              >
-                Reboot now
-              </ButtonItem>
-            </PanelSectionRow>
+            {s.lastBoot.result && (
+              <PanelSectionRow>
+                <Field label="Last PS5 boot" description={`${s.lastBoot.reason} · ${s.lastBoot.time}`}>
+                  {s.lastBoot.result === "confirmed"
+                    ? "Worked"
+                    : s.lastBoot.result === "pending"
+                      ? "Checking…"
+                      : "Fell back"}
+                </Field>
+              </PanelSectionRow>
+            )}
+            {!a.title && (
+              <PanelSectionRow>
+                {building ? (
+                  <BuildProgress s={s} />
+                ) : (
+                  <ButtonItem
+                    layout="below"
+                    disabled={busy || !s.toolkitTreeReady}
+                    description="Builds the PS5 driver again for the running kernel (about 4 minutes)."
+                    onClick={() => run(startBuild)}
+                  >
+                    Rebuild PS5 driver
+                  </ButtonItem>
+                )}
+              </PanelSectionRow>
+            )}
           </PanelSection>
-
-          {s.module.ready && buildSection}
 
           <PanelSection title="PS5 driver options">
             <PanelSectionRow>
-              <div style={small}>Applied on the next PS5-driver boot. Changing one requires a new 'next boot only' test.</div>
+              <div style={small}>Used from the next PS5-driver boot. After a change it is tested once before "Every boot".</div>
             </PanelSectionRow>
             {s.options.map((o) => (
               <PanelSectionRow key={o.key}>
                 <DropdownItem
                   label={o.label}
                   description={o.value === o.recommended ? undefined : "Not the recommended value"}
-                  disabled={busy}
+                  disabled={busy || building}
                   rgOptions={o.choices.map((c) => ({
                     data: c.value,
                     label: c.value === o.recommended ? `${c.label} ★` : c.label,
                   }))}
                   selectedOption={o.value}
                   onChange={(opt) => {
-                    if (opt.data !== o.value) run(() => setOption(o.key, String(opt.data)), `${o.label} changed`);
+                    if (opt.data !== o.value) run(() => setOption(o.key, String(opt.data)));
                   }}
                 />
               </PanelSectionRow>
             ))}
             <PanelSectionRow>
-              <ButtonItem layout="below" disabled={busy} onClick={() => run(resetOptions, "Options reset")}>
+              <ButtonItem layout="below" disabled={busy || building} onClick={() => run(resetOptions, "Options reset")}>
                 Reset to recommended
               </ButtonItem>
+            </PanelSectionRow>
+          </PanelSection>
+
+          <PanelSection title="KytyPS5 requirements">
+            {s.requirements.map((r) => (
+              <PanelSectionRow key={r.label}>
+                <Field label={r.label} description={r.ok ? undefined : r.detail}>
+                  <span style={{ color: r.ok ? GREEN : AMBER }}>{r.ok ? "✓" : "✗"}</span>
+                </Field>
+              </PanelSectionRow>
+            ))}
+            <PanelSectionRow>
+              <div style={small}>
+                The PS5 driver itself applies sched_policy=2, vm_update_mode=0, cwsr_enable=0 and its own options on
+                every PS5 boot. The items above are not changed by this plugin.
+              </div>
             </PanelSectionRow>
           </PanelSection>
 
@@ -323,18 +399,25 @@ function Content() {
             <PanelSectionRow>
               <div style={small}>{s.log.length ? s.log.join("\n") : "Nothing yet."}</div>
             </PanelSectionRow>
+            {s.build.tail.length > 0 && !building && (
+              <PanelSectionRow>
+                <div style={small}>{s.build.tail.join("\n")}</div>
+              </PanelSectionRow>
+            )}
             <PanelSectionRow>
               <ButtonItem
                 layout="below"
-                disabled={busy || s.build.running}
-                description="Removes the boot guard and the PS5 driver from /etc. The stock driver is used from the next boot."
+                disabled={busy || building || !s.installed}
+                description="Removes everything this plugin put in /etc. The SteamOS driver is used from the next boot."
                 onClick={() =>
-                  confirm(
-                    "Uninstall?",
-                    "Removes the boot guard, the PS5 driver and its settings. The stock driver is used from the next boot.",
-                    "Uninstall",
-                    () => run(uninstall, "Uninstalled"),
-                    true,
+                  showModal(
+                    <ConfirmModal
+                      strTitle="Uninstall?"
+                      strDescription="Removes the boot guard, the PS5 driver and its settings from /etc. The SteamOS driver is used from the next boot."
+                      strOKButtonText="Uninstall"
+                      bDestructiveWarning
+                      onOK={() => run(uninstall, "Uninstalled")}
+                    />,
                   )
                 }
               >

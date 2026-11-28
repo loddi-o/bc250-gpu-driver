@@ -10,6 +10,7 @@ import hashlib
 import os
 import pwd
 import re
+import stat
 import subprocess
 import time
 from dataclasses import dataclass, field
@@ -248,24 +249,92 @@ class Service:
             return None
         return self.run_script("install-guard")
 
+    def _requirements(self) -> list[dict[str, Any]]:
+        """What KytyPS5 needs besides the driver (read-only: this plugin never changes boot config)."""
+        cmdline = _read(self.p.r("/proc/cmdline")).split()
+        gtt = next((a.split("=", 1)[1] for a in cmdline if a.startswith("ttm.pages_limit=")), "")
+        vram = 0
+        drm = self.p.r("/sys/class/drm")
+        for card in sorted(os.listdir(drm)) if os.path.isdir(drm) else []:
+            v = _read(os.path.join(drm, card, "device", "mem_info_vram_total"))
+            if v.isdigit():
+                vram = max(vram, int(v) >> 20)
+        helper = self.p.r("/run/kyty-lodhw.sock")
+        try:
+            helper_ok = stat.S_ISSOCK(os.stat(helper).st_mode)
+        except OSError:
+            helper_ok = False
+        governor = False
+        if not self.p.root:
+            try:
+                out = subprocess.run(["systemctl", "is-active", "cyan-skillfish-governor-smu.service",
+                                      "cyan-skillfish-governor.service", "oberon-governor.service"],
+                                     env=self._env(), capture_output=True, text=True, timeout=10).stdout
+                governor = "active" in out.split()
+            except (OSError, subprocess.TimeoutExpired):
+                pass
+        return [
+            {"label": "GTT 14 GiB (ttm.pages_limit=3670016)", "ok": gtt.isdigit() and int(gtt) >= 3670016,
+             "detail": f"now {gtt or 'not set'}; set by KytyPS5 --prepare-system or the toolkit's RAM menu"},
+            {"label": "VRAM 512 MiB (BIOS UMA)", "ok": vram == 512,
+             "detail": f"now {vram} MiB; set in the BIOS or with bc250_memcfg"},
+            {"label": "KytyPS5 GPU helper (kyty-lodhw)", "ok": helper_ok,
+             "detail": "installed by KytyPS5 --prepare-system or its Decky plugin"},
+            {"label": "GPU clock governor", "ok": governor,
+             "detail": "cyan-skillfish-governor (toolkit: Power and thermals)"},
+        ]
+
+    def _attention(self, module: dict[str, Any], candidate: dict[str, Any], tree_ready: bool,
+                   stock_ok: bool) -> dict[str, Any]:
+        """The one problem the red banner shows, and whether tapping it can fix it."""
+        if not stock_ok:
+            return {"kind": "toolkit", "action": "",
+                    "title": "The BC-250 toolkit driver is missing",
+                    "detail": f"No toolkit amdgpu for kernel {self.kernel} (a SteamOS update removes it). "
+                              "Reinstall it with the bc250-steamos toolkit (bc250-audio-fix/patch-driver.sh), then come back."}
+        if module["ready"]:
+            return {}
+        if candidate:
+            return {"kind": "install", "action": "fix",
+                    "title": "Install the PS5 driver",
+                    "detail": f"A PS5 driver build for this kernel is ready ({candidate['source']}). Tap to install it."}
+        if not tree_ready:
+            return {"kind": "tree", "action": "",
+                    "title": "The PS5 driver cannot be built yet",
+                    "detail": f"The toolkit's kernel tree is not prepared for kernel {self.kernel}. "
+                              "Rebuild the toolkit driver (bc250-audio-fix/patch-driver.sh), then come back."}
+        if module["present"]:
+            title = "Rebuild the PS5 driver"
+            detail = f"{module['problem']}. SteamOS updates replace the kernel. Tap to rebuild (about 4 minutes)."
+        else:
+            title = "Build the PS5 driver"
+            detail = "Not built yet. Tap to build it for this kernel (about 4 minutes)."
+        return {"kind": "build", "action": "fix", "title": title, "detail": detail}
+
     def status(self) -> dict[str, Any]:
         etc = self.p.etc
         installed = self.guard_installed()
         mode = _read(os.path.join(etc, "mode"))
         module = self._module()
         tree_ready = self.kernel in _read(os.path.join(self.p.toolkit, "valve-kernel", "include", "generated", "utsrelease.h"))
+        stock_ok = bool(self.p.root) or os.path.isfile(f"/usr/lib/modules/{self.kernel}/updates/amdgpu.ko.zst")
+        candidate = self._candidate(module["sha256"])
         log_lines = _read(os.path.join(etc, "log")).splitlines()[-8:]
         return {
             "kernel": self.kernel,
             "installed": installed,
             "nextBoot": mode if mode in MODES else "steamos",
+            "promote": os.path.exists(os.path.join(etc, "promote")),
+            "offRequested": os.path.exists(self.p.r("/run/bc250-gpu-driver.off")),
             "running": self._running(),
             "module": module,
-            "candidate": self._candidate(module["sha256"]) if installed else {},
-            "options": self._options() if installed else [],
+            "candidate": candidate,
+            "attention": self._attention(module, candidate, tree_ready, stock_ok),
+            "requirements": self._requirements(),
+            "options": self._options(),
             "lastBoot": _kv(os.path.join(etc, "last-boot")),
             "escapeHatch": "bc250.driver=stock" in _read(self.p.r("/proc/cmdline")).split(),
-            "stockDriverInstalled": os.path.isfile(f"/usr/lib/modules/{self.kernel}/updates/amdgpu.ko.zst"),
+            "stockDriverInstalled": stock_ok,
             "toolkitTreeReady": tree_ready,
             "build": self.build_status(),
             "log": log_lines,
@@ -275,10 +344,35 @@ class Service:
     def install_guard(self) -> dict[str, Any]:
         return self.run_script("install-guard")
 
+    def ensure_guard(self) -> Optional[dict[str, Any]]:
+        """Install the boot guard on first use (it does nothing until a PS5 mode is chosen)."""
+        if self.guard_installed():
+            return None
+        res = self.install_guard()
+        return None if res["ok"] else res
+
     def set_mode(self, mode: str) -> dict[str, Any]:
         if mode not in MODES:
             return {"ok": False, "message": "unknown mode"}
+        err = self.ensure_guard()
+        if err:
+            return err
         return self.run_script("set", mode)
+
+    def switch_off(self) -> dict[str, Any]:
+        err = self.ensure_guard()
+        if err:
+            return err
+        return self.run_script("off")
+
+    def fix(self, on_done: Optional[Callable[[], Any]] = None) -> dict[str, Any]:
+        """What the red banner does: install a ready build if there is one, else build."""
+        err = self.ensure_guard()
+        if err:
+            return err
+        if self._candidate(self._module()["sha256"]):
+            return self.install_candidate()
+        return self.start_build(on_done=on_done)
 
     def set_option(self, key: str, value: str) -> dict[str, Any]:
         if key not in OPTION_LABELS or not re.fullmatch(r"-?\d+", str(value)):

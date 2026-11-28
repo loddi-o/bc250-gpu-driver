@@ -24,6 +24,7 @@
 #   install-guard                          install this script + units in /etc
 #   install-module FILE                    verify and stage a PS5 module
 #   set steamos|ps5-once|ps5               mode for the next boot
+#   off                                    the panel switch turned off (stock from the next boot)
 #   set-option KEY VALUE | reset-options   PS5 driver options (whitelisted)
 #   status | options                       human / machine readable (any user)
 #   uninstall                              remove everything this tool installed
@@ -146,13 +147,13 @@ cmd_guard() {
     fi
     local m; m=$(mode)
     case "$m" in
-        steamos) rm -f "$D/session-active"; return 0 ;;
+        steamos) rm -f "$D/session-active" "$D/promote"; return 0 ;;
         ps5-once)
             # consume first: whatever happens on this boot, the next one is stock
             set_mode_file steamos ;;
         ps5)
             if [ -e "$D/session-active" ]; then
-                rm -f "$D/session-active"; set_mode_file steamos
+                rm -f "$D/session-active" "$D/promote"; set_mode_file steamos
                 record_boot fallback "the previous PS5-driver session did not end with a clean shutdown"
                 log "guard: FALLBACK to stock -- previous PS5 session did not end cleanly"
                 return 0
@@ -161,6 +162,7 @@ cmd_guard() {
     local problem; problem=$(module_problem)
     if [ -n "$problem" ]; then
         [ "$m" = ps5 ] && set_mode_file steamos
+        rm -f "$D/promote"
         record_boot fallback "$problem"
         log "guard: FALLBACK to stock -- $problem"
         return 0
@@ -186,12 +188,18 @@ cmd_confirm() { # ~2 min after boot
 kernel=$(krel)
 time=$(now)"
         log "confirm: PS5 driver up (cc_write_mode=$(cat "$PARAMS/bc250_cc_write_mode" 2>/dev/null) gfx_queues=$(cat "$PARAMS/bc250_gfx_queues" 2>/dev/null))"
+        if [ -e "$D/promote" ]; then
+            # "every boot" was asked for: it starts now that this driver has booted fine.
+            # This session counts as the first persistent one: it must end cleanly too.
+            touch "$D/session-active"; set_mode_file ps5; rm -f "$D/promote"; flush
+            log "confirm: PS5 driver now on every boot"
+        fi
     elif amdgpu_running; then
-        set_mode_file steamos
+        set_mode_file steamos; rm -f "$D/promote"
         record_boot failed "the stock driver loaded instead of the PS5 one"
         log "confirm: stock driver loaded instead of the PS5 one -- mode reset to steamos"
     else
-        set_mode_file steamos
+        set_mode_file steamos; rm -f "$D/promote"
         record_boot failed "amdgpu did not load with the PS5 driver -- rebooted to stock"
         log "confirm: no amdgpu loaded -- rebooting to the stock driver"
         if testing; then echo "would reboot"; else systemctl reboot; fi
@@ -295,13 +303,21 @@ cmd_install_module() {
     write_file "$MOD.sha256" "$(module_sha)"
     # a new module has not booted yet: persistent mode must be earned again
     rm -f "$D/last-ok"
-    [ "$(mode)" = ps5 ] && set_mode_file steamos
+    demote_persistent
     flush
     log "PS5 module staged for $vm (sha256 $(module_sha | cut -c1-12))"
 }
 
+proven() { grep -qx "sha256=$(module_sha)" "$D/last-ok" 2>/dev/null; }
+
+# "every boot" was selected but the driver/options changed: test once more, then promote
+demote_persistent() {
+    if [ "$(mode)" = ps5 ]; then rm -f "$D/session-active"; touch "$D/promote"; set_mode_file ps5-once; fi
+}
+
 cmd_set() {
     need_root
+    rm -f "$R/run/bc250-gpu-driver.off"
     [ -f "$INSTALLED_SELF" ] || testing || die "boot guard not installed"
     case "${1:-}" in
         steamos) ;;
@@ -309,13 +325,25 @@ cmd_set() {
             local p; p=$(module_problem); [ -z "$p" ] || die "$p" ;;
         ps5)
             local p; p=$(module_problem); [ -z "$p" ] || die "$p"
-            grep -qx "sha256=$(module_sha)" "$D/last-ok" 2>/dev/null \
-                || die "persistent mode needs one confirmed boot of this module and options: use ps5-once first" ;;
+            if ! proven; then
+                # never straight to "every boot" with an untested driver/options: one
+                # next-boot-only start first, promoted by the confirm timer if it works
+                rm -f "$D/session-active"; touch "$D/promote"; set_mode_file ps5-once
+                log "next boot: ps5-once, then every boot once it has started successfully"
+                return 0
+            fi ;;
         *) die "mode must be steamos, ps5-once or ps5" ;;
     esac
-    rm -f "$D/session-active"
+    rm -f "$D/session-active" "$D/promote"
     set_mode_file "$1"
     log "next boot: $1"
+}
+
+# the PS5 switch turned off while the PS5 driver runs: stock from the next boot, and the
+# panel shows "off" for the rest of this boot (marker in RAM, gone at the next boot)
+cmd_off() {
+    cmd_set steamos
+    if ps5_running; then mkdir -p "$R/run"; : > "$R/run/bc250-gpu-driver.off"; fi
 }
 
 cmd_set_option() {
@@ -326,7 +354,7 @@ cmd_set_option() {
 $1=$2"
     # untested options: persistent mode must be earned again
     rm -f "$D/last-ok"
-    [ "$(mode)" = ps5 ] && set_mode_file ps5-once
+    demote_persistent
     log "option $1=$2 (takes effect on the next PS5 boot)"
 }
 
@@ -334,7 +362,7 @@ cmd_reset_options() {
     need_root
     write_file "$D/options" "$(recommended_options)"
     rm -f "$D/last-ok"
-    [ "$(mode)" = ps5 ] && set_mode_file ps5-once
+    demote_persistent
     log "options reset to recommended"
 }
 
@@ -375,6 +403,7 @@ case "${1:-status}" in
     install-guard) cmd_install_guard ;;
     install-module) cmd_install_module "${2:-}" ;;
     set) cmd_set "${2:-}" ;;
+    off) cmd_off ;;
     set-option) cmd_set_option "${2:-}" "${3:-}" ;;
     reset-options) cmd_reset_options ;;
     status) cmd_status ;;
