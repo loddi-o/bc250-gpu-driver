@@ -1,0 +1,53 @@
+name: build
+
+on:
+  push:
+    branches: [main]
+    tags: ["v*"]
+  pull_request:
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: pnpm/action-setup@v4
+        with:
+          version: 9.15.9
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+
+      - name: Shell syntax
+        run: bash -n bin/bc250-gpu-driver.sh bin/build-ps5-amdgpu.sh
+
+      - name: Patch checksums
+        run: cd patches && sha256sum -c SHA256SUMS
+
+      - name: Backend and boot state-machine tests
+        run: PYTHONDONTWRITEBYTECODE=1 python3 -m unittest discover -s tests -t . -v
+
+      - name: Frontend
+        run: |
+          pnpm install --frozen-lockfile
+          pnpm run typecheck
+          pnpm run build
+
+      - name: Package
+        run: python3 scripts/make_zip.py
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: bc250-gpu-driver
+          path: out/*.zip
+
+      - name: Release
+        if: startsWith(github.ref, 'refs/tags/v')
+        uses: softprops/action-gh-release@v2
+        with:
+          files: out/*.zip
